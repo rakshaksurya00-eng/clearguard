@@ -1,0 +1,26 @@
+{
+  "name": "ClearGuard Scam Checker",
+  "short_name": "ClearGuard",
+  "description": "Check suspicious SMS messages, OTPs, emails, social posts, links, and calls.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FDF3EC",
+  "theme_color": "#6E142C",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  }
+}

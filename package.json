@@ -1,0 +1,23 @@
+{
+  "name": "clearguard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ClearGuard — Explainable Scam Protection Platform (React PWA, Node/TypeScript API, and Android Kotlin Companion)",
+  "workspaces": [
+    "shared",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "node ./scripts/dev.mjs",
+    "dev:server": "npm run dev --workspace=server",
+    "dev:web": "npm run dev --workspace=web",
+    "start": "node ./server/dist/index.js",
+    "build": "npm run build --workspace=shared && npm run build --workspace=server && npm run build --workspace=web",
+    "test": "npm run test --workspace=shared && npm run test --workspace=server && npm run test --workspace=web",
+    "eval": "npm run eval --workspace=shared"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
