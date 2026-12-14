@@ -152,7 +152,10 @@ export function App() {
   const [micMatchedTerms, setMicMatchedTerms] = useState<string[]>([]);
   const [micMatchedCategories, setMicMatchedCategories] = useState<string[]>([]);
   const [micStatusNote, setMicStatusNote] = useState<string | null>(null);
-  const speechRecRef = useRef<{ stop: () => void } | null>(null);
+  const speechRecRef = useRef<{ stop: () => void; onend?: (() => void) | null; onerror?: ((ev: { error?: string }) => void) | null } | null>(null);
+  const micShouldListenRef = useRef(false);
+  const micRestartTimerRef = useRef<number | null>(null);
+  const micMatchedCountRef = useRef(0);
   const [capabilities, setCapabilities] = useState<CapabilityItem[]>([]);
   const [reports, setReports] = useState<StoredReport[]>([]);
   const [blockedNumbers, setBlockedNumbers] = useState<BlockedNumber[]>([]);
@@ -248,13 +251,25 @@ export function App() {
   }, [activeTab, channel, userPhoneNumber]);
 
   useEffect(() => {
+    micMatchedCountRef.current = micMatchedTerms.length;
+  }, [micMatchedTerms]);
+
+  useEffect(() => {
     return () => {
-      speechRecRef.current?.stop();
+      micShouldListenRef.current = false;
+      if (micRestartTimerRef.current !== null) {
+        window.clearTimeout(micRestartTimerRef.current);
+      }
+      if (speechRecRef.current) {
+        speechRecRef.current.onend = null;
+        speechRecRef.current.onerror = null;
+        speechRecRef.current.stop();
+      }
     };
   }, []);
 
-  function startConsentSpeakerphoneCheck() {
-    type SpeechRecCtor = new () => {
+  async function startConsentSpeakerphoneCheck() {
+    type SpeechRecInstance = {
       continuous: boolean;
       interimResults: boolean;
       lang: string;
@@ -264,13 +279,14 @@ export function App() {
       start: () => void;
       stop: () => void;
     };
+    type SpeechRecCtor = new () => SpeechRecInstance;
     const w = window as unknown as {
       SpeechRecognition?: SpeechRecCtor;
       webkitSpeechRecognition?: SpeechRecCtor;
     };
     const Rec = w.SpeechRecognition ?? w.webkitSpeechRecognition;
     if (!Rec) {
-      setMicStatusNote('Browser SpeechRecognition is unavailable on this browser.');
+      setMicStatusNote('Browser SpeechRecognition is unavailable in this browser. Open in Google Chrome or use the ClearGuard Android app.');
       return;
     }
     if (!window.isSecureContext) {
@@ -280,51 +296,121 @@ export function App() {
       return;
     }
 
-    try {
-      const rec = new Rec();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = region === 'IN' ? 'en-IN' : 'en-US';
-      rec.onresult = (event) => {
-        let transientText = '';
-        for (let i = 0; i < event.results.length; i++) {
-          const item = event.results[i];
-          if (item && item[0]) {
-            transientText += ` ${item[0].transcript}`;
-          }
-        }
-        // Discard all non-scam speech immediately; retain ONLY matched scam-trigger keywords
-        const extracted = extractMatchedScamTerms(transientText);
-        if (extracted.matchedTerms.length > 0) {
-          setMicMatchedTerms((prev) => [...new Set([...prev, ...extracted.matchedTerms])]);
-          setMicMatchedCategories((prev) => [...new Set([...prev, ...extracted.matchedCategories])]);
-        }
-      };
-      rec.onerror = (ev) => {
-        setMicStatusNote(`Microphone/speech check stopped (${ev.error || 'permission denied or unavailable'}).`);
+    if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        const probeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        probeStream.getTracks().forEach((track) => track.stop());
+      } catch (permErr) {
+        const msg = permErr instanceof Error ? permErr.message : 'Microphone permission denied';
+        setMicStatusNote(`Microphone permission needed (${msg}). Allow mic access in browser settings and try again.`);
         setMicListening(false);
-      };
-      rec.onend = () => {
-        setMicListening(false);
-      };
-      speechRecRef.current = rec;
-      setMicMatchedTerms([]);
-      setMicMatchedCategories([]);
-      setMicStatusNote('Listening on microphone (consent active). Audio is not recorded; non-scam words are discarded immediately.');
-      setMicListening(true);
-      rec.start();
-    } catch {
-      setMicStatusNote('Unable to start microphone speech check in this browser.');
-      setMicListening(false);
+        return;
+      }
     }
+
+    if (micRestartTimerRef.current !== null) {
+      window.clearTimeout(micRestartTimerRef.current);
+      micRestartTimerRef.current = null;
+    }
+    if (speechRecRef.current) {
+      speechRecRef.current.onend = null;
+      speechRecRef.current.onerror = null;
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // Ignore stale recognizer cleanup error
+      }
+      speechRecRef.current = null;
+    }
+
+    micShouldListenRef.current = true;
+    setMicMatchedTerms([]);
+    setMicMatchedCategories([]);
+    setMicStatusNote('Listening on microphone (consent active). Audio is not recorded; non-scam words are discarded immediately.');
+    setMicListening(true);
+
+    const launchSession = () => {
+      if (!micShouldListenRef.current) return;
+      try {
+        const rec = new Rec();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = region === 'IN' ? 'en-IN' : 'en-US';
+        rec.onresult = (event) => {
+          let transientText = '';
+          for (let i = 0; i < event.results.length; i++) {
+            const item = event.results[i];
+            if (item && item[0]) {
+              transientText += ` ${item[0].transcript}`;
+            }
+          }
+          // Discard all non-scam speech immediately; retain ONLY matched scam-trigger keywords
+          const extracted = extractMatchedScamTerms(transientText);
+          if (extracted.matchedTerms.length > 0) {
+            setMicMatchedTerms((prev) => [...new Set([...prev, ...extracted.matchedTerms])]);
+            setMicMatchedCategories((prev) => [...new Set([...prev, ...extracted.matchedCategories])]);
+          }
+        };
+        rec.onerror = (ev) => {
+          const err = ev.error || 'unknown';
+          if ((err === 'no-speech' || err === 'aborted') && micShouldListenRef.current) {
+            setMicStatusNote('Listening via microphone (waiting for caller speech; zero audio saved)...');
+            return;
+          }
+          micShouldListenRef.current = false;
+          setMicListening(false);
+          const friendly =
+            err === 'not-allowed' || err === 'service-not-allowed'
+              ? 'Microphone or browser speech service permission was blocked. Allow microphone in site settings.'
+              : err === 'audio-capture'
+                ? 'Microphone is busy or unavailable (another call/app may hold exclusive mic access).'
+                : err === 'network'
+                  ? 'Browser speech service hit a network error. Check internet or use the ClearGuard Android app.'
+                  : `Microphone/speech check stopped (${err}).`;
+          setMicStatusNote(friendly);
+        };
+        rec.onend = () => {
+          // Android Chrome often fires onend after short silences even with continuous=true; restart while user wants it active
+          if (micShouldListenRef.current) {
+            micRestartTimerRef.current = window.setTimeout(() => {
+              micRestartTimerRef.current = null;
+              launchSession();
+            }, 250);
+            return;
+          }
+          setMicListening(false);
+        };
+        speechRecRef.current = rec;
+        rec.start();
+      } catch {
+        micShouldListenRef.current = false;
+        setMicStatusNote('Unable to start microphone speech check in this browser.');
+        setMicListening(false);
+      }
+    };
+
+    launchSession();
   }
 
   function stopConsentSpeakerphoneCheck() {
-    speechRecRef.current?.stop();
-    speechRecRef.current = null;
+    micShouldListenRef.current = false;
+    if (micRestartTimerRef.current !== null) {
+      window.clearTimeout(micRestartTimerRef.current);
+      micRestartTimerRef.current = null;
+    }
+    if (speechRecRef.current) {
+      speechRecRef.current.onend = null;
+      speechRecRef.current.onerror = null;
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // Ignore stop errors
+      }
+      speechRecRef.current = null;
+    }
     setMicListening(false);
     setMicStatusNote(
-      micMatchedTerms.length > 0
+      micMatchedCountRef.current > 0
         ? 'Stopped listening. Only matched scam keywords were kept.'
         : 'Stopped listening. No scam keywords were detected; all speech was discarded.'
     );
@@ -942,7 +1028,7 @@ export function App() {
                             <button
                               type="button"
                               className="btn btn-primary btn-sm"
-                              onClick={startConsentSpeakerphoneCheck}
+                              onClick={() => void startConsentSpeakerphoneCheck()}
                             >
                               <Mic size={15} aria-hidden="true" />
                               Start Keyword-Only Check

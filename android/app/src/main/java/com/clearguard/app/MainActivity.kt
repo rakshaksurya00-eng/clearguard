@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -195,15 +197,51 @@ fun ClearGuardAndroidScreen(
     ) { }
 
     val speechAvailable = remember { SpeechRecognizer.isRecognitionAvailable(context) }
+    val onDeviceSpeechAvailable = remember {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+    }
     var micListening by remember { mutableStateOf(false) }
+    var micShouldContinue by remember { mutableStateOf(false) }
     var micMatchedTerms by remember { mutableStateOf<List<String>>(emptyList()) }
     var micMatchedCategories by remember { mutableStateOf<List<String>>(emptyList()) }
     var micStatusNote by remember { mutableStateOf<String?>(null) }
     var activeRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var micRetryCount by remember { mutableStateOf(0) }
+
+    fun inspectTransientSpeech(texts: List<String>) {
+        val joined = texts.joinToString(" ")
+        if (joined.isBlank()) return
+        val extracted = ScamKeywordExtractor.extract(joined)
+        if (extracted.matchedTerms.isNotEmpty()) {
+            micMatchedTerms = (micMatchedTerms + extracted.matchedTerms).distinct()
+            micMatchedCategories = (micMatchedCategories + extracted.matchedCategories).distinct()
+        }
+    }
+
+    val fallbackSpeechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { activityResult ->
+        val texts = activityResult.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).orEmpty()
+        inspectTransientSpeech(texts)
+        micListening = false
+        micShouldContinue = false
+        micStatusNote = if (micMatchedTerms.isNotEmpty()) {
+            "Matched scam keywords kept; all other speech discarded."
+        } else {
+            "Voice check finished. No scam keywords found; speech discarded."
+        }
+    }
 
     fun stopBuiltInSpeechCheck() {
-        activeRecognizer?.stopListening()
-        activeRecognizer?.destroy()
+        micShouldContinue = false
+        mainHandler.removeCallbacksAndMessages(null)
+        try {
+            activeRecognizer?.cancel()
+            activeRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
         activeRecognizer = null
         micListening = false
         micStatusNote = if (micMatchedTerms.isNotEmpty()) {
@@ -213,32 +251,65 @@ fun ClearGuardAndroidScreen(
         }
     }
 
-    fun startBuiltInSpeechCheck() {
-        if (!speechAvailable) {
-            micStatusNote = "Built-in Android SpeechRecognizer is unavailable on this device."
+    fun startBuiltInSpeechCheck(resetPrevious: Boolean = true, preferOnDevice: Boolean = false) {
+        if (!speechAvailable && !onDeviceSpeechAvailable) {
+            micListening = false
+            micShouldContinue = false
+            micStatusNote = "No background SpeechRecognizer found; opening built-in voice prompt instead."
+            try {
+                val promptIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "ClearGuard keyword check (only scam terms kept)")
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (region == "IN") "en-IN" else "en-US")
+                }
+                fallbackSpeechLauncher.launch(promptIntent)
+            } catch (_: Exception) {
+                micStatusNote = "Built-in Android speech recognition is unavailable on this device."
+            }
             return
         }
-        activeRecognizer?.destroy()
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
-        val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (region == "IN") "en-IN" else "en-US")
+
+        mainHandler.removeCallbacksAndMessages(null)
+        try {
+            activeRecognizer?.cancel()
+            activeRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        activeRecognizer = null
+
+        val useOnDevice = (preferOnDevice || !speechAvailable) &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            onDeviceSpeechAvailable
+        val recognizer = try {
+            if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
+        } catch (_: Exception) {
+            SpeechRecognizer.createSpeechRecognizer(context)
         }
 
-        fun inspectTransient(resultsBundle: Bundle?) {
-            val texts = resultsBundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-            val joined = texts.joinToString(" ")
-            if (joined.isBlank()) return
-            val extracted = ScamKeywordExtractor.extract(joined)
-            if (extracted.matchedTerms.isNotEmpty()) {
-                micMatchedTerms = (micMatchedTerms + extracted.matchedTerms).distinct()
-                micMatchedCategories = (micMatchedCategories + extracted.matchedCategories).distinct()
+        val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (region == "IN") "en-IN" else "en-US")
+            if (useOnDevice) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
+        }
+
+        if (resetPrevious) {
+            micMatchedTerms = emptyList()
+            micMatchedCategories = emptyList()
+            micRetryCount = 0
         }
 
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                micRetryCount = 0
                 micStatusNote = "Listening via built-in mic (zero audio saved; non-scam words discarded)."
             }
             override fun onBeginningOfSpeech() {}
@@ -246,40 +317,94 @@ fun ClearGuardAndroidScreen(
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onError(error: Int) {
+                if (!micShouldContinue) return
+                val isPauseOrBusy = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                if (isPauseOrBusy) {
+                    micStatusNote = "Listening via built-in mic (waiting for caller speech; zero audio saved)..."
+                    mainHandler.postDelayed({
+                        if (micShouldContinue) {
+                            startBuiltInSpeechCheck(resetPrevious = false, preferOnDevice = useOnDevice)
+                        }
+                    }, if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 450L else 250L)
+                    return
+                }
+                if ((error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_SERVER) &&
+                    !useOnDevice && onDeviceSpeechAvailable && micRetryCount < 1
+                ) {
+                    micRetryCount += 1
+                    micStatusNote = "Switching to on-device speech check..."
+                    mainHandler.postDelayed({
+                        if (micShouldContinue) {
+                            startBuiltInSpeechCheck(resetPrevious = false, preferOnDevice = true)
+                        }
+                    }, 300L)
+                    return
+                }
+                micShouldContinue = false
                 micListening = false
-                micStatusNote = "Built-in speech check ended (code $error). Tap Start to listen again."
+                micStatusNote = when (error) {
+                    SpeechRecognizer.ERROR_AUDIO -> "Microphone audio unavailable (another call or app may hold exclusive mic focus). Put caller on speaker or use Call Context above."
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required for speakerphone keyword listening."
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech recognition needs network or offline English voice pack downloaded in Android settings."
+                    else -> "Built-in speech recognizer could not stay open (code $error). Try tapping Start again."
+                }
             }
             override fun onResults(results: Bundle?) {
-                inspectTransient(results)
-                micListening = false
+                val texts = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                inspectTransientSpeech(texts)
+                if (micShouldContinue) {
+                    mainHandler.postDelayed({
+                        if (micShouldContinue) {
+                            startBuiltInSpeechCheck(resetPrevious = false, preferOnDevice = useOnDevice)
+                        }
+                    }, 220L)
+                } else {
+                    micListening = false
+                }
             }
             override fun onPartialResults(partialResults: Bundle?) {
-                inspectTransient(partialResults)
+                val texts = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                inspectTransientSpeech(texts)
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
 
         activeRecognizer = recognizer
-        micMatchedTerms = emptyList()
-        micMatchedCategories = emptyList()
+        micShouldContinue = true
         micListening = true
         micStatusNote = "Starting built-in SpeechRecognizer..."
-        recognizer.startListening(recIntent)
+        try {
+            recognizer.startListening(recIntent)
+        } catch (_: Exception) {
+            micShouldContinue = false
+            micListening = false
+            micStatusNote = "Unable to start built-in SpeechRecognizer on this device."
+        }
     }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            startBuiltInSpeechCheck()
+            startBuiltInSpeechCheck(resetPrevious = true)
         } else {
+            micShouldContinue = false
+            micListening = false
             micStatusNote = "Microphone permission was declined. Keyword-only speech check remains off."
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            activeRecognizer?.destroy()
+            micShouldContinue = false
+            mainHandler.removeCallbacksAndMessages(null)
+            try {
+                activeRecognizer?.cancel()
+                activeRecognizer?.destroy()
+            } catch (_: Exception) {
+            }
             activeRecognizer = null
         }
     }
@@ -429,8 +554,8 @@ fun ClearGuardAndroidScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val micStatusLabel = when {
-                            !speechAvailable -> "Unavailable on this device"
                             micListening -> "Listening (No audio saved)"
+                            !speechAvailable && !onDeviceSpeechAvailable -> "System voice fallback"
                             else -> "Ready (Consent required)"
                         }
                         Text("Built-in Speakerphone Keyword Check: $micStatusLabel", style = MaterialTheme.typography.titleMedium)
@@ -440,10 +565,9 @@ fun ClearGuardAndroidScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!micListening) {
                                 Button(
-                                    enabled = speechAvailable,
                                     onClick = {
                                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                            startBuiltInSpeechCheck()
+                                            startBuiltInSpeechCheck(resetPrevious = true)
                                         } else {
                                             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                         }
