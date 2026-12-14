@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Only network access and post-notifications; NO READ_SMS, NO RECORD_AUDIO, NO READ_CONTACTS -->
+    <!-- Network, runtime notifications, and opt-in microphone for speakerphone keyword-only speech check (NO READ_SMS, NO READ_CONTACTS, NO call-audio capture) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Required on Android 11+ (API 30+) to bind built-in SpeechRecognizer -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"

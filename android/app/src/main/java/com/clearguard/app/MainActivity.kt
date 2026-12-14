@@ -7,6 +7,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,6 +17,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +35,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.clearguard.app.network.CheckSummary
 import com.clearguard.app.network.ClearGuardApiClient
 import com.clearguard.app.privacy.OtpMasker
+import com.clearguard.app.privacy.ScamKeywordExtractor
 import com.clearguard.app.screening.ClearGuardCallScreeningService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,6 +106,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClearGuardAndroidScreen(
     initialChannel: String,
@@ -186,6 +194,96 @@ fun ClearGuardAndroidScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { }
 
+    val speechAvailable = remember { SpeechRecognizer.isRecognitionAvailable(context) }
+    var micListening by remember { mutableStateOf(false) }
+    var micMatchedTerms by remember { mutableStateOf<List<String>>(emptyList()) }
+    var micMatchedCategories by remember { mutableStateOf<List<String>>(emptyList()) }
+    var micStatusNote by remember { mutableStateOf<String?>(null) }
+    var activeRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+
+    fun stopBuiltInSpeechCheck() {
+        activeRecognizer?.stopListening()
+        activeRecognizer?.destroy()
+        activeRecognizer = null
+        micListening = false
+        micStatusNote = if (micMatchedTerms.isNotEmpty()) {
+            "Stopped listening. Only matched scam keywords were kept."
+        } else {
+            "Stopped listening. No scam keywords found; non-scam speech discarded."
+        }
+    }
+
+    fun startBuiltInSpeechCheck() {
+        if (!speechAvailable) {
+            micStatusNote = "Built-in Android SpeechRecognizer is unavailable on this device."
+            return
+        }
+        activeRecognizer?.destroy()
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (region == "IN") "en-IN" else "en-US")
+        }
+
+        fun inspectTransient(resultsBundle: Bundle?) {
+            val texts = resultsBundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+            val joined = texts.joinToString(" ")
+            if (joined.isBlank()) return
+            val extracted = ScamKeywordExtractor.extract(joined)
+            if (extracted.matchedTerms.isNotEmpty()) {
+                micMatchedTerms = (micMatchedTerms + extracted.matchedTerms).distinct()
+                micMatchedCategories = (micMatchedCategories + extracted.matchedCategories).distinct()
+            }
+        }
+
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                micStatusNote = "Listening via built-in mic (zero audio saved; non-scam words discarded)."
+            }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                micListening = false
+                micStatusNote = "Built-in speech check ended (code $error). Tap Start to listen again."
+            }
+            override fun onResults(results: Bundle?) {
+                inspectTransient(results)
+                micListening = false
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+                inspectTransient(partialResults)
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        activeRecognizer = recognizer
+        micMatchedTerms = emptyList()
+        micMatchedCategories = emptyList()
+        micListening = true
+        micStatusNote = "Starting built-in SpeechRecognizer..."
+        recognizer.startListening(recIntent)
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startBuiltInSpeechCheck()
+        } else {
+            micStatusNote = "Microphone permission was declined. Keyword-only speech check remains off."
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeRecognizer?.destroy()
+            activeRecognizer = null
+        }
+    }
+
     val maskedPreview = remember(content) { OtpMasker.mask(content) }
 
     Scaffold { padding ->
@@ -203,7 +301,10 @@ fun ClearGuardAndroidScreen(
                 style = MaterialTheme.typography.bodyMedium
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 listOf("call", "sms", "url", "email", "social").forEach { ch ->
                     OutlinedButton(onClick = {
                         channel = ch
@@ -318,6 +419,74 @@ fun ClearGuardAndroidScreen(
                             }
                         }) {
                             Text("Run Simulated Demo Call (Not Live Screening)")
+                        }
+                    }
+                }
+
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val micStatusLabel = when {
+                            !speechAvailable -> "Unavailable on this device"
+                            micListening -> "Listening (No audio saved)"
+                            else -> "Ready (Consent required)"
+                        }
+                        Text("Built-in Speakerphone Keyword Check: $micStatusLabel", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Uses Android's built-in SpeechRecognizer on your microphone only while you keep this active on speakerphone. Never saves audio files, never intercepts hidden GSM audio, and keeps ONLY matched scam-trigger keywords."
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!micListening) {
+                                Button(
+                                    enabled = speechAvailable,
+                                    onClick = {
+                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                            startBuiltInSpeechCheck()
+                                        } else {
+                                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    }
+                                ) {
+                                    Text("Start Keyword-Only Check")
+                                }
+                            } else {
+                                OutlinedButton(onClick = { stopBuiltInSpeechCheck() }) {
+                                    Text("Stop Listening")
+                                }
+                            }
+                            if (micMatchedTerms.isNotEmpty()) {
+                                OutlinedButton(onClick = {
+                                    val kwText = "Matched scam keywords: ${micMatchedTerms.joinToString(", ")}"
+                                    content = kwText
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            apiClient.screenIncomingCall(
+                                                phoneNumber = phoneNumber.ifBlank { "Unknown number" },
+                                                stirShakenStatus = "unavailable",
+                                                region = region,
+                                                allowRemoteLookup = allowRemoteLookup,
+                                                userAutoDeclineBlocked = autoDeclineBlocked,
+                                                userSilenceBlocked = silenceBlocked,
+                                                callContext = kwText,
+                                                moneyTransferred = moneyTransferred,
+                                                isSimulatedDemo = false
+                                            )
+                                        }
+                                        res.onSuccess { result = it }.onFailure { statusMessage = it.message }
+                                    }
+                                }) {
+                                    Text("Assess Keywords")
+                                }
+                            }
+                        }
+                        micStatusNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        if (micMatchedTerms.isNotEmpty()) {
+                            Text(
+                                "Possible scam keywords heard: ${micMatchedTerms.joinToString(", ")} (${micMatchedCategories.joinToString(", ")})",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
                         }
                     }
                 }
