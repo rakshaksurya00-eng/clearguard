@@ -83,7 +83,8 @@ class ClearGuardCallScreeningService : CallScreeningService() {
 
         // Asynchronous call-screening lookup with strict timeout (< 2s) before responding to Telecom
         serviceScope.launch {
-            val apiClient = ClearGuardApiClient()
+            val savedServerUrl = prefs.getString(KEY_API_BASE_URL, "").orEmpty()
+            val apiClient = ClearGuardApiClient { savedServerUrl }
             val screenRes = apiClient.screenIncomingCall(
                 phoneNumber = rawNumber,
                 stirShakenStatus = stirShakenStatus,
@@ -164,6 +165,7 @@ class ClearGuardCallScreeningService : CallScreeningService() {
         const val KEY_REMOTE_REPUTATION = "use_remote_reputation"
         const val KEY_REGION = "guidance_region"
         const val KEY_USER_PHONE = "user_phone_number"
+        const val KEY_API_BASE_URL = "api_base_url"
         const val DEFAULT_USER_PHONE = ""
         const val EXTRA_CALLER_NUMBER = "extra_caller_number"
         private const val CHANNEL_ID = "clearguard_call_alerts"

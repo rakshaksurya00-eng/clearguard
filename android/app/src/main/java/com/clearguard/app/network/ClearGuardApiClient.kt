@@ -19,7 +19,7 @@ data class CheckSummary(
 )
 
 class ClearGuardApiClient(
-    private val baseUrl: String = BuildConfig.API_BASE_URL
+    private val baseUrlProvider: () -> String = { BuildConfig.API_BASE_URL }
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(1600, TimeUnit.MILLISECONDS)
@@ -47,6 +47,7 @@ class ClearGuardApiClient(
             if (!callContext.isNullOrBlank()) put("callContext", callContext)
         }
 
+        val baseUrl = baseUrlProvider().trim().ifBlank { BuildConfig.API_BASE_URL }
         val request = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/api/check")
             .post(payload.toString().toRequestBody(jsonMediaType))
@@ -85,6 +86,7 @@ class ClearGuardApiClient(
             if (!callContext.isNullOrBlank()) put("callContext", callContext)
         }
 
+        val baseUrl = baseUrlProvider().trim().ifBlank { BuildConfig.API_BASE_URL }
         val request = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/api/calls/screen")
             .post(payload.toString().toRequestBody(jsonMediaType))
@@ -115,6 +117,7 @@ class ClearGuardApiClient(
             put("userConfirmed", true)
             put("region", region)
         }
+        val baseUrl = baseUrlProvider().trim().ifBlank { BuildConfig.API_BASE_URL }
         val request = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/api/reports")
             .post(payload.toString().toRequestBody(jsonMediaType))

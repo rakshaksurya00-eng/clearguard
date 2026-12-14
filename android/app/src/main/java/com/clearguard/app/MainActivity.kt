@@ -104,9 +104,16 @@ fun ClearGuardAndroidScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val apiClient = remember { ClearGuardApiClient() }
     val prefs = remember {
         context.getSharedPreferences(ClearGuardCallScreeningService.PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    var apiBaseUrl by remember {
+        mutableStateOf(prefs.getString(ClearGuardCallScreeningService.KEY_API_BASE_URL, "") ?: "")
+    }
+    val apiClient = remember {
+        ClearGuardApiClient {
+            prefs.getString(ClearGuardCallScreeningService.KEY_API_BASE_URL, "").orEmpty()
+        }
     }
 
     var channel by remember { mutableStateOf(initialChannel) }
@@ -216,6 +223,15 @@ fun ClearGuardAndroidScreen(
                                 prefs.edit().putString(ClearGuardCallScreeningService.KEY_USER_PHONE, next.trim()).apply()
                             },
                             label = { Text("Your phone number (line label)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = apiBaseUrl,
+                            onValueChange = { next ->
+                                apiBaseUrl = next
+                                prefs.edit().putString(ClearGuardCallScreeningService.KEY_API_BASE_URL, next.trim()).apply()
+                            },
+                            label = { Text("ClearGuard Server URL (https://... or local LAN http://...)") },
                             modifier = Modifier.fillMaxWidth()
                         )
                         Text(
