@@ -3,6 +3,7 @@ import {
   analyzeUrlStructure,
   evaluateCallScreening,
   evaluateCheck,
+  extractMatchedScamTerms,
   maskOtpAndSecrets,
   redactSensitiveUrlQuery,
   runChannelEvaluation,
@@ -289,6 +290,19 @@ describe('Call screening evaluation', () => {
     });
     expect(autoDecline.recommendedOsAction).toBe('decline');
     expect(JSON.stringify(autoDecline.actions)).not.toContain('1930');
+  });
+
+  it('extracts only scam-trigger keywords and discards ordinary conversation', () => {
+    const res = extractMatchedScamTerms(
+      'Hi my name is Rohan calling from Mumbai about dinner, please share your OTP and install AnyDesk for digital arrest verification.'
+    );
+    expect(res.matchedTerms).toEqual(['OTP', 'AnyDesk', 'digital arrest']);
+    expect(res.summaryText).not.toContain('Rohan');
+    expect(res.summaryText).not.toContain('dinner');
+
+    const benign = extractMatchedScamTerms('Hey are we still meeting at 5 PM near the cafe?');
+    expect(benign.matchedTerms).toEqual([]);
+    expect(benign.summaryText).toContain('non-scam speech discarded');
   });
 });
 

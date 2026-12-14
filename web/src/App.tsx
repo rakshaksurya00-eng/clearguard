@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileText,
   Link2,
   Mail,
   MessageSquare,
+  Mic,
+  MicOff,
   Phone,
   Share2,
   Shield,
@@ -12,6 +14,7 @@ import {
 import {
   evaluateCallScreening,
   evaluateCheck,
+  extractMatchedScamTerms,
   maskOtpAndSecrets,
   runChannelEvaluation,
   type BlockedNumber,
@@ -145,6 +148,11 @@ export function App() {
   const [callResult, setCallResult] = useState<CallScreenResponse | null>(null);
   const [voiceStatus, setVoiceStatus] = useState<VoiceAssistantStatus | null>(null);
   const [voiceAlerts, setVoiceAlerts] = useState<ScreenedVoiceAlert[]>([]);
+  const [micListening, setMicListening] = useState(false);
+  const [micMatchedTerms, setMicMatchedTerms] = useState<string[]>([]);
+  const [micMatchedCategories, setMicMatchedCategories] = useState<string[]>([]);
+  const [micStatusNote, setMicStatusNote] = useState<string | null>(null);
+  const speechRecRef = useRef<{ stop: () => void } | null>(null);
   const [capabilities, setCapabilities] = useState<CapabilityItem[]>([]);
   const [reports, setReports] = useState<StoredReport[]>([]);
   const [blockedNumbers, setBlockedNumbers] = useState<BlockedNumber[]>([]);
@@ -238,6 +246,89 @@ export function App() {
     }, 5000);
     return () => window.clearInterval(timer);
   }, [activeTab, channel, userPhoneNumber]);
+
+  useEffect(() => {
+    return () => {
+      speechRecRef.current?.stop();
+    };
+  }, []);
+
+  function startConsentSpeakerphoneCheck() {
+    type SpeechRecCtor = new () => {
+      continuous: boolean;
+      interimResults: boolean;
+      lang: string;
+      onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+      onerror: ((ev: { error?: string }) => void) | null;
+      onend: (() => void) | null;
+      start: () => void;
+      stop: () => void;
+    };
+    const w = window as unknown as {
+      SpeechRecognition?: SpeechRecCtor;
+      webkitSpeechRecognition?: SpeechRecCtor;
+    };
+    const Rec = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+    if (!Rec) {
+      setMicStatusNote('Browser SpeechRecognition is unavailable on this browser.');
+      return;
+    }
+    if (!window.isSecureContext) {
+      setMicStatusNote(
+        'Browser microphone / SpeechRecognition requires HTTPS (via Cloudflare Tunnel or deployed domain) or localhost. Opening over plain HTTP LAN IP disables mic access in Chrome.'
+      );
+      return;
+    }
+
+    try {
+      const rec = new Rec();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = region === 'IN' ? 'en-IN' : 'en-US';
+      rec.onresult = (event) => {
+        let transientText = '';
+        for (let i = 0; i < event.results.length; i++) {
+          const item = event.results[i];
+          if (item && item[0]) {
+            transientText += ` ${item[0].transcript}`;
+          }
+        }
+        // Discard all non-scam speech immediately; retain ONLY matched scam-trigger keywords
+        const extracted = extractMatchedScamTerms(transientText);
+        if (extracted.matchedTerms.length > 0) {
+          setMicMatchedTerms((prev) => [...new Set([...prev, ...extracted.matchedTerms])]);
+          setMicMatchedCategories((prev) => [...new Set([...prev, ...extracted.matchedCategories])]);
+        }
+      };
+      rec.onerror = (ev) => {
+        setMicStatusNote(`Microphone/speech check stopped (${ev.error || 'permission denied or unavailable'}).`);
+        setMicListening(false);
+      };
+      rec.onend = () => {
+        setMicListening(false);
+      };
+      speechRecRef.current = rec;
+      setMicMatchedTerms([]);
+      setMicMatchedCategories([]);
+      setMicStatusNote('Listening on microphone (consent active). Audio is not recorded; non-scam words are discarded immediately.');
+      setMicListening(true);
+      rec.start();
+    } catch {
+      setMicStatusNote('Unable to start microphone speech check in this browser.');
+      setMicListening(false);
+    }
+  }
+
+  function stopConsentSpeakerphoneCheck() {
+    speechRecRef.current?.stop();
+    speechRecRef.current = null;
+    setMicListening(false);
+    setMicStatusNote(
+      micMatchedTerms.length > 0
+        ? 'Stopped listening. Only matched scam keywords were kept.'
+        : 'Stopped listening. No scam keywords were detected; all speech was discarded.'
+    );
+  }
 
   const clientOtpPreview = useMemo(() => {
     if (!content.trim()) return null;
@@ -834,6 +925,73 @@ export function App() {
                             Refresh screened call feed
                           </button>
                         </div>
+                      </div>
+
+                      <div className="notice-box" role="region" aria-label="Consent-based speakerphone keyword detector">
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <strong>Consent-Based Speakerphone Keyword Check (No Audio Saved)</strong>
+                          <span className={`badge ${micListening ? 'status-available' : 'status-needs_setup'}`}>
+                            {micListening ? 'Listening' : 'Off'}
+                          </span>
+                        </div>
+                        <p className="muted" style={{ margin: '6px 0 8px' }}>
+                          Put a suspicious call on speakerphone and tap Start. ClearGuard never records audio files, discards ordinary conversation immediately, and keeps <strong>only</strong> matched scam-trigger words (e.g., OTP, AnyDesk, CBI, digital arrest, QR). Requires HTTPS or localhost.
+                        </p>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                          {!micListening ? (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={startConsentSpeakerphoneCheck}
+                            >
+                              <Mic size={15} aria-hidden="true" />
+                              Start Keyword-Only Check
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={stopConsentSpeakerphoneCheck}
+                            >
+                              <MicOff size={15} aria-hidden="true" />
+                              Stop Listening
+                            </button>
+                          )}
+                          {micMatchedTerms.length > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => {
+                                const kwContext = `Matched scam keywords: ${micMatchedTerms.join(', ')}`;
+                                setCallContext(kwContext);
+                                void executeCallScreen({
+                                  phoneNumber: phoneNumber.trim() || 'Unknown number',
+                                  callDirection: 'incoming',
+                                  stirShakenStatus: 'unavailable',
+                                  callContext: kwContext,
+                                  moneyTransferred,
+                                  region,
+                                  allowRemoteLookup,
+                                  userAutoDeclineBlocked: false,
+                                  userSilenceBlocked: true,
+                                  isSimulatedDemo: false,
+                                });
+                              }}
+                            >
+                              Assess Matched Keywords
+                            </button>
+                          )}
+                        </div>
+                        {micStatusNote && <p className="field-hint">{micStatusNote}</p>}
+                        {micMatchedTerms.length > 0 && (
+                          <div className="risk-banner risk-high" style={{ marginTop: '10px', marginBottom: 0 }}>
+                            <strong>Possible scam keywords heard:</strong>{' '}
+                            <span className="mono">{micMatchedTerms.join(', ')}</span>
+                            <p style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
+                              Categories: {micMatchedCategories.join(' · ')}. Never share OTPs or install remote-access apps; tap Decline/End call.
+                            </p>
+                          </div>
+                        )}
                       </div>
 
                       {voiceAlerts.length > 0 && (

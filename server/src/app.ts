@@ -11,6 +11,7 @@ import {
   CheckRequestSchema,
   evaluateCallScreening,
   evaluateCheck,
+  extractMatchedScamTerms,
   extractUrlsFromText,
   maskOtpAndSecrets,
   RegionCodeSchema,
@@ -379,13 +380,16 @@ export function createApp(deps: AppDependencies) {
       reputation,
     });
 
-    const maskedSpeech = maskOtpAndSecrets(speechText).maskedText || '(No speech captured)';
+    const maskedSpeech = maskOtpAndSecrets(speechText).maskedText;
+    const keywordOnlySummary = speechText
+      ? extractMatchedScamTerms(maskedSpeech).summaryText
+      : '(No speech captured)';
     recentVoiceAlerts = [
       {
         id: crypto.randomUUID(),
         callerNumber,
         calledLine,
-        callerStatementPreview: maskedSpeech,
+        callerStatementPreview: keywordOnlySummary,
         assessment,
         receivedAt: new Date().toISOString(),
         isSimulatedDemo: false,
@@ -436,11 +440,12 @@ export function createApp(deps: AppDependencies) {
       },
     });
 
+    const maskedSimulated = maskOtpAndSecrets(parsed.data.spokenStatement).maskedText;
     const alert: ScreenedVoiceAlert = {
       id: crypto.randomUUID(),
       callerNumber: parsed.data.callerNumber,
       calledLine,
-      callerStatementPreview: maskOtpAndSecrets(parsed.data.spokenStatement).maskedText,
+      callerStatementPreview: extractMatchedScamTerms(maskedSimulated).summaryText,
       assessment,
       receivedAt: new Date().toISOString(),
       isSimulatedDemo: true,

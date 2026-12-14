@@ -343,7 +343,7 @@ describe('ClearGuard backend API', () => {
         From: '+919800000123',
         To: '+15550001111',
         ForwardedFrom: '+919481775083',
-        SpeechResult: 'This is CBI digital arrest. Share OTP 482910 and install AnyDesk now.',
+        SpeechResult: 'Hello my personal secret name is Priya. This is CBI digital arrest. Share OTP 482910 and install AnyDesk now.',
       };
       const verifyRes = await fetch(verifyUrl, {
         method: 'POST',
@@ -366,6 +366,8 @@ describe('ClearGuard backend API', () => {
       expect(alertsJson.alerts[0]?.calledLine).toBe('+919481775083');
       expect(alertsJson.alerts[0]?.assessment.warningLabel).toBe('Possible scam');
       expect(alertsJson.alerts[0]?.callerStatementPreview).not.toContain('482910');
+      expect(alertsJson.alerts[0]?.callerStatementPreview).not.toContain('Priya');
+      expect(alertsJson.alerts[0]?.callerStatementPreview).toContain('Matched scam keywords only');
 
       const otherUserAlerts = (await (
         await fetch(`${srv.baseUrl}/api/voice/alerts?line=9999988888`)

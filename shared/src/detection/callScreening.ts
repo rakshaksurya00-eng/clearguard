@@ -85,6 +85,68 @@ const CALL_BEHAVIOR_RULES: CallBehaviorRule[] = [
   },
 ];
 
+const SCAM_KEYWORD_EXTRACTORS: Array<{ category: string; regex: RegExp }> = [
+  {
+    category: 'OTP / PIN / Remote Access',
+    regex: /\b(?:otp|one[- ]time\s+pass(?:word|code)|upi\s*pin|mpin|cvv|cvc|password|passcode|anydesk|teamviewer|quicksupport|rustdesk|screen\s*shar(?:e|ing))\b/gi,
+  },
+  {
+    category: 'Money / QR / Payment Demand',
+    regex: /\b(?:transfer\s+(?:money|funds)|send\s+money|scan\s+(?:a\s+|this\s+)?qr|collect\s+request|gift\s*card|processing\s+fee|crypto\s+transfer)\b/gi,
+  },
+  {
+    category: 'Arrest / Closure Threat',
+    regex: /\b(?:digital\s+arrest|arrest\s+warrant|cbi|ncb|enforcement\s+directorate|police\s+case|illegal\s+parcel|customs\s+seized|account\s+(?:will\s+be\s+)?(?:closed|blocked|frozen)|sim\s+(?:will\s+be\s+)?disconnected|trai\s+notice|kyc\s+(?:expired|blocked|suspended))\b/gi,
+  },
+  {
+    category: 'Secrecy / Urgency Pressure',
+    regex: /\b(?:stay\s+on\s+(?:the\s+)?(?:call|video|skype|whatsapp)|do\s+not\s+(?:hang\s+up|tell\s+anyone)|keep\s+(?:it|this)\s+secret|act\s+immediately)\b/gi,
+  },
+  {
+    category: 'Authority / Brand Impersonation',
+    regex: /\b(?:bank\s+(?:officer|manager|security|kyc)|income\s+tax|fedex|dhl|bluedart|family\s+emergency)\b/gi,
+  },
+];
+
+/**
+ * Extracts ONLY specific scam-trigger keywords/phrases from transient speech text
+ * so non-scam conversation is discarded immediately and never persisted.
+ */
+export function extractMatchedScamTerms(text: string): {
+  matchedTerms: string[];
+  matchedCategories: string[];
+  summaryText: string;
+} {
+  const terms: string[] = [];
+  const categories: string[] = [];
+  const seenTerms = new Set<string>();
+
+  for (const extractor of SCAM_KEYWORD_EXTRACTORS) {
+    const matches = text.match(extractor.regex);
+    if (matches && matches.length > 0) {
+      if (!categories.includes(extractor.category)) {
+        categories.push(extractor.category);
+      }
+      for (const m of matches) {
+        const normalized = m.trim().toLowerCase();
+        if (normalized && !seenTerms.has(normalized)) {
+          seenTerms.add(normalized);
+          terms.push(m.trim());
+        }
+      }
+    }
+  }
+
+  return {
+    matchedTerms: terms,
+    matchedCategories: categories,
+    summaryText:
+      terms.length > 0
+        ? `Matched scam keywords only: ${terms.join(', ')}`
+        : 'No scam-trigger keywords detected (non-scam speech discarded).',
+  };
+}
+
 export function buildCallActions(
   riskLevel: RiskLevel,
   region: RegionCode,
