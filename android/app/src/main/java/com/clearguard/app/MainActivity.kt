@@ -1,10 +1,13 @@
 package com.clearguard.app
 
+import android.Manifest
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -179,6 +182,10 @@ fun ClearGuardAndroidScreen(
         }
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
     val maskedPreview = remember(content) { OtpMasker.mask(content) }
 
     Scaffold { padding ->
@@ -246,6 +253,11 @@ fun ClearGuardAndroidScreen(
                         )
                         if (callScreeningUiState == "Needs setup" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             OutlinedButton(onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
                                 val roleIntent = roleManager!!.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
                                 roleLauncher.launch(roleIntent)
                             }) {

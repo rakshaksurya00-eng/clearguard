@@ -33,10 +33,18 @@ class ClearGuardCallScreeningService : CallScreeningService() {
         }
 
         val rawNumber = callDetails.handle?.schemeSpecificPart?.trim().orEmpty()
+        val rawDigits = rawNumber.filter { it.isDigit() }
         val stirShakenStatus = readStirShakenStatus(callDetails)
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val userBlockedNumbers = prefs.getStringSet(KEY_BLOCKED_NUMBERS, emptySet()) ?: emptySet()
-        val isUserBlocked = rawNumber.isNotEmpty() && userBlockedNumbers.contains(rawNumber)
+        val isUserBlocked = rawDigits.length >= 6 && userBlockedNumbers.any { saved ->
+            val savedDigits = saved.filter { it.isDigit() }
+            savedDigits.isNotEmpty() && (
+                savedDigits == rawDigits ||
+                    (rawDigits.length >= 10 && savedDigits.endsWith(rawDigits.takeLast(10))) ||
+                    (savedDigits.length >= 10 && rawDigits.endsWith(savedDigits.takeLast(10)))
+                )
+        }
         val silenceBlocked = prefs.getBoolean(KEY_SILENCE_BLOCKED, true)
         val autoDeclineBlocked = prefs.getBoolean(KEY_AUTO_DECLINE_BLOCKED, false)
         val useRemoteReputation = prefs.getBoolean(KEY_REMOTE_REPUTATION, false)

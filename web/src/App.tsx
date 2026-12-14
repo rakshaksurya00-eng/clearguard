@@ -228,6 +228,17 @@ export function App() {
     void loadMetadata();
   }, [loadMetadata]);
 
+  // Keep screened call feed fresh while Call & Number tab is open
+  useEffect(() => {
+    if (activeTab !== 'check' || channel !== 'call') return;
+    const timer = window.setInterval(() => {
+      void fetchVoiceAlerts(userPhoneNumber.trim() || undefined)
+        .then((alerts) => setVoiceAlerts(alerts))
+        .catch(() => undefined);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [activeTab, channel, userPhoneNumber]);
+
   const clientOtpPreview = useMemo(() => {
     if (!content.trim()) return null;
     const masked = maskOtpAndSecrets(content);
