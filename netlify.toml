@@ -1,0 +1,29 @@
+"$schema" = "https://open-api.netlify.com/netlify.schema.json"
+
+[build]
+  publish = "web/dist"
+  command = "npm run build"
+  environment = { NODE_VERSION = "20" }
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+[template.environment]
+  WEB_RISK_API_KEY = "Optional Google Cloud Web Risk API key (server-side only)"
+  PHONE_REPUTATION_API_KEY = "Optional IPQualityScore Phone Reputation API key (server-side only)"
+  TWILIO_AUTH_TOKEN = "Optional Twilio Auth Token for live voice webhook verification"
+  VOICE_SCREENING_NUMBER = "Optional Twilio Programmable Voice screening number"
+  VOICE_CONNECT_NUMBER = "Optional non-forwarding target phone number for clean pass-through calls"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
+    X-Frame-Options = "DENY"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

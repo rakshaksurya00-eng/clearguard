@@ -434,4 +434,35 @@ describe('ClearGuard backend API', () => {
       await srv.close();
     }
   });
+
+  it('serves API routes cleanly through the Netlify Functions v2 adapter', async () => {
+    const { handleNetlifyApiRequest } = await import('../netlifyAdapter.js');
+
+    const healthRes = await handleNetlifyApiRequest(
+      new Request('https://clearguard-test.netlify.app/api/health', { method: 'GET' }),
+      { ip: '203.0.113.10', requestId: 'nf-test-1' },
+    );
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as { status: string };
+    expect(healthJson.status).toBe('ok');
+
+    const checkRes = await handleNetlifyApiRequest(
+      new Request('https://clearguard-test.netlify.app/api/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channel: 'sms',
+          content: 'Urgent KYC blocked. Share OTP 482910 immediately.',
+          region: 'IN',
+          allowRemoteLookup: false,
+        }),
+      }),
+      { ip: '203.0.113.10', requestId: 'nf-test-2' },
+    );
+    expect(checkRes.status).toBe(200);
+    const checkJson = (await checkRes.json()) as { riskLevel: string; maskedPreview: string; otpDetected: boolean };
+    expect(checkJson.riskLevel).toBe('high');
+    expect(checkJson.otpDetected).toBe(true);
+    expect(checkJson.maskedPreview).not.toContain('482910');
+  });
 });

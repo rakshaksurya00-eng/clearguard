@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -44,7 +45,8 @@ function loadEnvFiles(): void {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  if (env === process.env && env.NODE_ENV !== 'test') {
+  const isServerless = env.NETLIFY === 'true' || Boolean(env.AWS_LAMBDA_FUNCTION_NAME);
+  if (env === process.env && env.NODE_ENV !== 'test' && !isServerless) {
     loadEnvFiles();
   }
 
@@ -58,7 +60,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const voiceConnectNumber = env.VOICE_CONNECT_NUMBER?.trim() || null;
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const dataDir =
-    env.CLEARGUARD_DATA_DIR?.trim() || path.resolve(__dirname, '../../.clearguard-data');
+    env.CLEARGUARD_DATA_DIR?.trim() ||
+    (isServerless
+      ? path.join(os.tmpdir(), 'clearguard-data')
+      : path.resolve(__dirname, '../../.clearguard-data'));
 
   return {
     port: Number.isFinite(port) && port > 0 ? port : 4000,
@@ -70,6 +75,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     voiceScreeningNumber,
     voiceConnectNumber,
     dataDir,
-    trustProxy: env.TRUST_PROXY === 'true',
+    trustProxy: env.TRUST_PROXY === 'true' || isServerless,
   };
 }
