@@ -28,6 +28,7 @@ import { IpqsPhoneReputationAdapter, type PhoneReputationAdapter } from './servi
 import { WebRiskThreatIntelAdapter, type ThreatIntelAdapter } from './services/threatIntel.js';
 import { DataStore, normalizePhoneDigits } from './storage/store.js';
 import {
+  buildDialStatusTwiml,
   buildIncomingGatherTwiml,
   buildVerifyResultTwiml,
   verifyTwilioSignature,
@@ -83,6 +84,8 @@ export function createApp(deps: AppDependencies) {
 
   // Ephemeral in-memory live voice-assistant alerts (OTPs masked; never persisted to disk unless user saves a report)
   let recentVoiceAlerts: ScreenedVoiceAlert[] = [];
+  // 45-second loop guard prevents carrier conditional forwarding from re-entering <Gather> after a <Dial> bridge
+  const recentScreenedCalls = new Map<string, number>();
 
   // Privacy-preserving operational log: logs method, path (NO query strings), status, and duration only.
   app.use((req: Request, res: Response, next: NextFunction) => {
@@ -274,6 +277,7 @@ export function createApp(deps: AppDependencies) {
       configured,
       status: configured ? 'available' : 'needs_setup',
       screeningNumber: config.voiceScreeningNumber,
+      connectNumberConfigured: Boolean(config.voiceConnectNumber),
       protectedUserLine: userPhoneNumber,
       supportedSystems: ['Android', 'iOS', 'Desktop Web', 'Any Carrier / VoIP Line via Call Forwarding'],
       setupInstructions: configured
@@ -321,6 +325,26 @@ export function createApp(deps: AppDependencies) {
 
     if (!valid) {
       res.status(403).send('Invalid Twilio signature.');
+      return;
+    }
+
+    const now = Date.now();
+    for (const [key, expiresAt] of recentScreenedCalls.entries()) {
+      if (expiresAt <= now) recentScreenedCalls.delete(key);
+    }
+
+    const callerDigits = normalizePhoneDigits(String(params.From || '').trim());
+    const screeningDigits = normalizePhoneDigits(config.voiceScreeningNumber);
+    const lineDigits = normalizePhoneDigits(
+      String(params.ForwardedFrom || params.To || config.voiceScreeningNumber).trim(),
+    );
+    const loopKey = `${callerDigits}:${lineDigits}`;
+    const isLoop =
+      (screeningDigits.length >= 6 && callerDigits === screeningDigits) ||
+      (recentScreenedCalls.get(loopKey) ?? 0) > now;
+
+    if (isLoop) {
+      res.type('text/xml').send('<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Hangup />\n</Response>');
       return;
     }
 
@@ -397,7 +421,58 @@ export function createApp(deps: AppDependencies) {
       ...recentVoiceAlerts,
     ].slice(0, 20);
 
-    res.type('text/xml').send(buildVerifyResultTwiml(assessment.warningLabel));
+    const rawCandidate = config.voiceConnectNumber || (await store.getUserPhoneNumber());
+    const candidateDigits = rawCandidate ? normalizePhoneDigits(rawCandidate) : '';
+    const callerDigits = normalizePhoneDigits(callerNumber);
+    const screeningDigits = normalizePhoneDigits(config.voiceScreeningNumber);
+    const canBridge =
+      Boolean(rawCandidate && candidateDigits.length >= 6) &&
+      candidateDigits !== callerDigits &&
+      candidateDigits !== screeningDigits;
+
+    const connectNumber =
+      assessment.warningLabel !== 'Possible scam' && canBridge ? rawCandidate!.trim() : null;
+
+    if (connectNumber) {
+      const lineDigits = normalizePhoneDigits(calledLine);
+      recentScreenedCalls.set(`${callerDigits}:${lineDigits}`, Date.now() + 45_000);
+      recentScreenedCalls.set(`${callerDigits}:${candidateDigits}`, Date.now() + 45_000);
+    }
+
+    const dialStatusUrl = `${req.protocol}://${req.get('host')}/api/voice/dial-status`;
+    res.type('text/xml').send(
+      buildVerifyResultTwiml({
+        warningLabel: assessment.warningLabel,
+        connectNumber,
+        callerId: config.voiceScreeningNumber,
+        dialStatusUrl,
+      }),
+    );
+  });
+
+  app.post('/api/voice/dial-status', checkLimiter, (req, res) => {
+    if (!config.twilioAuthToken || !config.voiceScreeningNumber) {
+      res.status(503).json({
+        error: 'Cloud voice screening webhook is not configured.',
+      });
+      return;
+    }
+
+    const params = (req.body ?? {}) as Record<string, string>;
+    const fullUrl = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
+    const valid = verifyTwilioSignature({
+      authToken: config.twilioAuthToken,
+      fullUrl,
+      params,
+      signatureHeader: req.get('X-Twilio-Signature'),
+    });
+
+    if (!valid) {
+      res.status(403).send('Invalid Twilio signature.');
+      return;
+    }
+
+    res.type('text/xml').send(buildDialStatusTwiml(params.DialCallStatus));
   });
 
   app.post('/api/voice/simulate', checkLimiter, async (req, res) => {

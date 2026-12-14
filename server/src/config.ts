@@ -10,6 +10,7 @@ export interface ServerConfig {
   phoneReputationApiKey: string | null;
   twilioAuthToken: string | null;
   voiceScreeningNumber: string | null;
+  voiceConnectNumber: string | null;
   dataDir: string;
   trustProxy: boolean;
 }
@@ -54,6 +55,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const phoneReputationApiKey = env.PHONE_REPUTATION_API_KEY?.trim() || null;
   const twilioAuthToken = env.TWILIO_AUTH_TOKEN?.trim() || null;
   const voiceScreeningNumber = env.VOICE_SCREENING_NUMBER?.trim() || null;
+  const voiceConnectNumber = env.VOICE_CONNECT_NUMBER?.trim() || null;
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const dataDir =
     env.CLEARGUARD_DATA_DIR?.trim() || path.resolve(__dirname, '../../.clearguard-data');
@@ -66,6 +68,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     phoneReputationApiKey,
     twilioAuthToken,
     voiceScreeningNumber,
+    voiceConnectNumber,
     dataDir,
     trustProxy: env.TRUST_PROXY === 'true',
   };

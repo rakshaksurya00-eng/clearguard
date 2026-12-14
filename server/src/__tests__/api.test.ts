@@ -47,6 +47,7 @@ describe('ClearGuard backend API', () => {
       phoneReputationApiKey: null,
       twilioAuthToken: null,
       voiceScreeningNumber: null,
+      voiceConnectNumber: null,
       dataDir,
       trustProxy: false,
       ...overrides,
@@ -291,6 +292,7 @@ describe('ClearGuard backend API', () => {
     const config = await makeTempConfig({
       twilioAuthToken: authToken,
       voiceScreeningNumber: '+15550001111',
+      voiceConnectNumber: '+919481775083',
     });
     const app = createApp({ config });
     const srv = await startTestServer(app);
@@ -373,6 +375,61 @@ describe('ClearGuard backend API', () => {
         await fetch(`${srv.baseUrl}/api/voice/alerts?line=9999988888`)
       ).json()) as { alerts: unknown[] };
       expect(otherUserAlerts.alerts).toHaveLength(0);
+
+      // 4. Clean caller speech -> bridges with <Dial> pass-through to voiceConnectNumber and prevents forwarding loops
+      const cleanVerifyParams = {
+        From: '+919800000456',
+        To: '+15550001111',
+        ForwardedFrom: '+919481775083',
+        SpeechResult: 'Hi this is Ananya calling about tomorrow project meeting.',
+      };
+      const cleanVerifyRes = await fetch(verifyUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-Twilio-Signature': signTwilio(verifyUrl, cleanVerifyParams),
+        },
+        body: new URLSearchParams(cleanVerifyParams),
+      });
+      expect(cleanVerifyRes.status).toBe(200);
+      const cleanVerifyXml = await cleanVerifyRes.text();
+      expect(cleanVerifyXml).toContain('<Dial timeout="25"');
+      expect(cleanVerifyXml).toContain('<Number>+919481775083</Number>');
+      expect(cleanVerifyXml).toContain('/api/voice/dial-status');
+
+      // Immediate re-forward loop for the same caller + line hangs up cleanly without re-gathering
+      const loopIncomingParams = {
+        From: '+919800000456',
+        To: '+15550001111',
+        ForwardedFrom: '+919481775083',
+      };
+      const loopIncomingRes = await fetch(incomingUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-Twilio-Signature': signTwilio(incomingUrl, loopIncomingParams),
+        },
+        body: new URLSearchParams(loopIncomingParams),
+      });
+      expect(loopIncomingRes.status).toBe(200);
+      const loopIncomingXml = await loopIncomingRes.text();
+      expect(loopIncomingXml).not.toContain('<Gather');
+      expect(loopIncomingXml).toContain('<Hangup />');
+
+      // 5. Dial-status callback validates signature and returns TwiML <Hangup />
+      const dialStatusUrl = `${srv.baseUrl}/api/voice/dial-status`;
+      const dialStatusParams = { DialCallStatus: 'completed' };
+      const dialStatusRes = await fetch(dialStatusUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-Twilio-Signature': signTwilio(dialStatusUrl, dialStatusParams),
+        },
+        body: new URLSearchParams(dialStatusParams),
+      });
+      expect(dialStatusRes.status).toBe(200);
+      const dialStatusXml = await dialStatusRes.text();
+      expect(dialStatusXml).toContain('<Hangup />');
     } finally {
       await srv.close();
     }
